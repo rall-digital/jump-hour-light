@@ -156,23 +156,27 @@ class JumpHourCoreTest {
     }
 
     @Test
-    fun digitalClockLayoutCentersColonOrbsBetweenHourAndMinute() {
+    fun digitalClockLayoutMatchesMenuHeroClockOverlapAndPearls() {
         val plan = DigitalClockLayout.make(hour = "8", minute = "17")
         assertEquals(3, plan.items.size)
         val hourDigit = plan.items[0]
         val firstMinuteDigit = plan.items[1]
-        assertTrue(plan.orbX - plan.orbRadius > hourDigit.x + hourDigit.width)
-        assertTrue(plan.orbX + plan.orbRadius < firstMinuteDigit.x)
-        assertEquals(2, plan.orbYs.size)
+        val expectedOrbX = (hourDigit.x + hourDigit.width + firstMinuteDigit.x) / 2f
+        assertEquals(expectedOrbX, plan.orbX, 0.01f)
+        assertEquals(2, plan.orbs.size)
+        // Condensed menu clock: pearls overlap the tight seam rather than floating in a wide gap.
+        assertTrue(plan.orbs[0].radius == DigitalClockLayout.ORB_RADIUS)
+        assertTrue(plan.orbs[0].x < plan.orbs[1].x) // authentic subtle stagger from MenuHeroClock
 
-        val twoDigit = DigitalClockLayout.make(hour = "12", minute = "45")
+        val twoDigit = DigitalClockLayout.make(hour = "12", minute = "44")
         assertEquals(4, twoDigit.items.size)
-        assertTrue(twoDigit.orbX - twoDigit.orbRadius > twoDigit.items[1].x + twoDigit.items[1].width)
-        assertTrue(twoDigit.orbX + twoDigit.orbRadius < twoDigit.items[2].x)
-        assertTrue(twoDigit.items[1].isAlternateTone)
-        assertTrue(twoDigit.items[3].isAlternateTone)
+        // Two-digit pairs overlap tightly via negative tracking (-70.1).
+        assertTrue(twoDigit.items[1].x < twoDigit.items[0].x + twoDigit.items[0].width)
+        assertTrue(twoDigit.items[3].x < twoDigit.items[2].x + twoDigit.items[2].width)
         assertFalse(twoDigit.items[0].isAlternateTone)
+        assertTrue(twoDigit.items[1].isAlternateTone)
         assertFalse(twoDigit.items[2].isAlternateTone)
+        assertTrue(twoDigit.items[3].isAlternateTone)
     }
 
     @Test

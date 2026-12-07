@@ -1,50 +1,88 @@
 package com.theralls.jumphour
 
 /**
- * Pure layout for the jump hour hero digital clock face (inspired by HeroLayout & HeroMetrics):
- * tight overlapping numerals within each hour/minute pair, subtle per-slot tilts, and two
- * monochrome colon orbs centered cleanly in the gap between hours and minutes.
+ * Exact 1:1 port of jump hour's menu bar hero clock (`HeroLayout`, `HeroMetrics`, and
+ * `MenuHeroClock.Tuning`): horizontally condensed rounded numerals with tight negative tracking,
+ * subtle per-slot tilts and nudges, translucent overlap joins, and large staggered colon pearls
+ * overlapping the seam on top of the digits.
  */
 object DigitalClockLayout {
     data class PlacedDigit(
         val digit: Char,
-        /** Left edge of the digit's ink in virtual design coordinates. */
+        /** Left edge of the digit's ink in virtual design coordinates (before centring). */
         val x: Float,
         val width: Float,
+        /** Global position index across the time string (0..3). */
         val index: Int,
+        /** Calibrated slot index (0..3) controlling tilt and nudge. */
         val slot: Int,
+        /** True for the first digit of the hour group or the minute group. */
         val isGroupStart: Boolean,
-        /** Subtle playful tilt in degrees, matching jump hour's MenuHeroClock. */
+        /** Rotation in degrees around the glyph's ink centre. */
         val tiltDegrees: Float,
         val offsetX: Float,
         val offsetY: Float,
-        /** Secondary monochrome tone on alternating digits for clear overlap separation. */
+        /** Alternating tone by slot index (`index % 2 == 1`). */
         val isAlternateTone: Boolean,
+    )
+
+    data class OrbPlacement(
+        val x: Float,
+        val y: Float,
+        val radius: Float,
     )
 
     data class Plan(
         val items: List<PlacedDigit>,
         val inkWidth: Float,
+        val designWidth: Float,
         val designHeight: Float,
         val baseline: Float,
+        /** Horizontal centring offset `(designWidth - inkWidth) / 2`. */
+        val left: Float,
+        /** Midpoint between last hour digit's right edge and first minute digit's left edge. */
         val orbX: Float,
-        val orbYs: List<Float>,
-        val orbRadius: Float,
+        /** Final calibrated colon pearl positions in virtual 600 x 272 design coordinates. */
+        val orbs: List<OrbPlacement>,
     )
 
+    // Calibrated constants mirrored verbatim from MenuHeroClock.Tuning & HeroMetrics.
+    const val DESIGN_WIDTH: Float = 600f
     const val DESIGN_HEIGHT: Float = 272f
-    const val CAP_HEIGHT: Float = 216f
     const val BASELINE: Float = 242f
-    /** Tight negative tracking applied only between adjacent digits within the same pair. */
-    const val PAIR_TRACKING: Float = -24f
-    /** Visual gap between the hour group's right edge and the minute group's left edge. */
-    const val COLON_GAP: Float = 94f
-    const val ORB_RADIUS: Float = 24f
+    const val CAP_HEIGHT: Float = 216f
 
-    private val orbYPositions = listOf(88f, 184f)
-    private val slotTilts = floatArrayOf(-4.2f, 0.85f, 3.6f, 1.9f)
-    private val slotOffsetX = floatArrayOf(1.8f, 2.2f, -2.6f, 0.1f)
-    private val slotOffsetY = floatArrayOf(0.0f, -1.2f, 0.2f, 0.5f)
+    const val OFFSET_X: Float = -1.1218f
+    const val OFFSET_Y: Float = -0.5803f
+    const val GLOBAL_SCALE: Float = 1.0023f
+    const val FONT_SCALE: Float = 0.96f
+    const val WIDTH_SCALE: Float = 0.9403f
+    const val STROKE_WIDTH: Float = 1.4581f
+    const val TRACKING: Float = -70.1f
+    const val COLON_GAP: Float = 47.2f
+
+    const val ORB_RADIUS: Float = 27.7227f
+    const val ORB_CORE_ALPHA: Float = 0.92f
+    const val ORB_MID_ALPHA: Float = 0.90f
+    const val ORB_RIM_ALPHA: Float = 0.88f
+    const val ORB_INNER_STOP: Float = 0.9483f
+    const val HIGHLIGHT_DX: Float = -7f
+    const val HIGHLIGHT_DY: Float = -7f
+    const val HIGHLIGHT_ALPHA: Float = 0.0184f
+    const val HIGHLIGHT_RADIUS_SCALE: Float = 0.7693f
+
+    const val JOIN_BLUR_RADIUS: Float = 0.9475f
+    const val JOIN_ALPHA_DARK: Float = 0.45f
+    const val JOIN_ALPHA_LIGHT: Float = 0.24f
+
+    private val orbBaseX = floatArrayOf(269f, 259f)
+    private val orbBaseY = floatArrayOf(86f, 181f)
+    private val orbOffsetX = floatArrayOf(-3.0926f, 12.5272f)
+    private val orbOffsetY = floatArrayOf(-0.5279f, 4.9519f)
+
+    private val positionTilts = floatArrayOf(-4.614f, 0.85f, 3.835f, 2f)
+    private val positionOffsetX = floatArrayOf(1.854f, 2.371f, -2.967f, 0.072f)
+    private val positionOffsetY = floatArrayOf(0.046f, -1.286f, 0.193f, 0.5f)
 
     private val referenceAdvances = mapOf(
         '0' to 208.9f,
@@ -61,44 +99,41 @@ object DigitalClockLayout {
 
     fun advance(digit: Char): Float = referenceAdvances[digit] ?: 200f
 
+    /** Round-bottomed digits overshoot the baseline slightly, matching MenuHeroClock. */
     fun overshoot(digit: Char): Float = if (digit in "023689") 2f else 0f
 
     fun make(
         hour: String,
         minute: String,
-        width: (Char) -> Float = ::advance,
+        width: (Char) -> Float = { advance(it) * WIDTH_SCALE },
     ): Plan {
         val hourDigits = hour.filter { it.isDigit() }
         val minuteDigits = minute.filter { it.isDigit() }
         val groups = listOf(hourDigits, minuteDigits)
         val items = ArrayList<PlacedDigit>(hourDigits.length + minuteDigits.length)
 
-        var cursor = 0f
+        var x = 0f
         var index = 0
         for ((groupIndex, digits) in groups.withIndex()) {
-            if (groupIndex == 1 && items.isNotEmpty()) {
-                cursor += COLON_GAP
-            }
-            val slotBase = if (groupIndex == 0) 0 else 2
+            if (groupIndex == 1) x += COLON_GAP
             for ((posInGroup, digit) in digits.withIndex()) {
-                val w = width(digit)
-                val slot = (slotBase + posInGroup).coerceAtMost(slotTilts.lastIndex)
+                val digitWidth = width(digit)
+                val slot = index.coerceIn(0, positionTilts.lastIndex)
                 items.add(
                     PlacedDigit(
                         digit = digit,
-                        x = cursor,
-                        width = w,
+                        x = x,
+                        width = digitWidth,
                         index = index,
                         slot = slot,
                         isGroupStart = posInGroup == 0,
-                        tiltDegrees = slotTilts[slot],
-                        offsetX = slotOffsetX[slot],
-                        offsetY = slotOffsetY[slot],
-                        isAlternateTone = posInGroup % 2 == 1,
+                        tiltDegrees = positionTilts[slot],
+                        offsetX = positionOffsetX[slot],
+                        offsetY = positionOffsetY[slot],
+                        isAlternateTone = index % 2 == 1,
                     ),
                 )
-                val isLastInGroup = posInGroup == digits.lastIndex
-                cursor += if (isLastInGroup) w else (w + PAIR_TRACKING)
+                x += advance(digit) + TRACKING
                 index += 1
             }
         }
@@ -112,14 +147,22 @@ object DigitalClockLayout {
             inkWidth / 2f
         }
 
+        val left = (DESIGN_WIDTH - inkWidth) / 2f
+        val orbs = List(2) { i ->
+            val cx = left + orbX + (orbBaseX[i] - 269f) + OFFSET_X + orbOffsetX[i]
+            val cy = orbBaseY[i] + OFFSET_Y + orbOffsetY[i]
+            OrbPlacement(x = cx, y = cy, radius = ORB_RADIUS)
+        }
+
         return Plan(
             items = items,
             inkWidth = inkWidth,
+            designWidth = DESIGN_WIDTH,
             designHeight = DESIGN_HEIGHT,
             baseline = BASELINE,
+            left = left,
             orbX = orbX,
-            orbYs = orbYPositions,
-            orbRadius = ORB_RADIUS,
+            orbs = orbs,
         )
     }
 }

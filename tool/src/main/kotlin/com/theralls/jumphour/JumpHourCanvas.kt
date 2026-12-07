@@ -1,7 +1,12 @@
 package com.theralls.jumphour
 
+import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Path as AndroidPath
+import android.graphics.RadialGradient
 import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
@@ -22,6 +27,7 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.rotateRad
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalFontFamilyResolver
@@ -254,8 +260,10 @@ fun CalendarDateCanvas(
 }
 
 /**
- * Bold monochrome jump hour hero digital face: oversized tilted numerals with subtle overlapping
- * separation and two monochrome colon orbs centered in the gap.
+ * Exact monochrome port of jump hour's menu bar hero clock (`MenuHeroClock`): horizontally
+ * condensed rounded numerals with tight negative tracking, per-slot tilts and nudges, luminous
+ * overlap joins clipped to each front digit, and large staggered colon pearls drawn on top of the
+ * overlapping seam.
  */
 @Composable
 fun DigitalHeroCanvas(
@@ -265,6 +273,16 @@ fun DigitalHeroCanvas(
     modifier: Modifier = Modifier,
 ) {
     val colors = LightThemeTokens.colors
+    val isDark = colors.background.luminance() < 0.5f
+    val primaryColor = if (isDark) Color.White else Color(0xFF0F0F14)
+    val alternateColor = if (isDark) Color(0xFFC2C2C9) else Color(0xFF575761)
+    val joinColor = if (isDark) {
+        Color.White.copy(alpha = DigitalClockLayout.JOIN_ALPHA_DARK)
+    } else {
+        Color.Black.copy(alpha = DigitalClockLayout.JOIN_ALPHA_LIGHT)
+    }
+    val pearlColor = if (isDark) Color(0xFFF2F2F7) else Color(0xFF8F8F99)
+
     val (numeralTypeface, _) = rememberFaceTypefaces(numeralWeight)
     val hourText = DialMath.hourText(now.hour, use24Hour)
     val minuteText = DialMath.minuteText(now.minute)
@@ -272,7 +290,9 @@ fun DigitalHeroCanvas(
 
     val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
     val strokePaint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
+    val orbPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
     val bounds = remember { Rect() }
+    val pathBounds = remember { RectF() }
 
     Canvas(
         modifier = modifier.semantics { contentDescription = description },
@@ -282,89 +302,137 @@ fun DigitalHeroCanvas(
             val height = size.height
             if (width <= 0f || height <= 0f) return@clipRect
 
-            // Measure each digit at the reference cap height so layout scales cleanly to any width.
+            // Calibrate SN Pro's em size so its cap height equals HeroFont's 216 * 0.96 reference px,
+            // condensed horizontally by widthScale = 0.9403.
             paint.typeface = numeralTypeface
-            paint.textSize = DigitalClockLayout.CAP_HEIGHT * 1.32f
+            paint.textScaleX = 1f
+            paint.textSize = 100f
             paint.textAlign = Paint.Align.LEFT
-            paint.getTextBounds("8", 0, 1, bounds)
-            val measuredCap = max(1f, bounds.height().toFloat())
-            val fontSizeRef = paint.textSize * (DigitalClockLayout.CAP_HEIGHT / measuredCap)
+            paint.getTextBounds("H", 0, 1, bounds)
+            val capAt100 = max(1f, bounds.height().toFloat())
+            val fontSizeRef = (100f * DigitalClockLayout.CAP_HEIGHT / capAt100) * DigitalClockLayout.FONT_SCALE
             paint.textSize = fontSizeRef
+            paint.textScaleX = DigitalClockLayout.WIDTH_SCALE
 
-            val digitWidths = HashMap<Char, Float>(4)
-            fun measuredWidth(ch: Char): Float = digitWidths.getOrPut(ch) {
+            data class GlyphGeometry(val path: AndroidPath, val bounds: RectF)
+
+            val glyphCache = HashMap<Char, GlyphGeometry>(4)
+            fun glyphOf(ch: Char): GlyphGeometry = glyphCache.getOrPut(ch) {
+                val p = AndroidPath()
                 val s = ch.toString()
-                paint.getTextBounds(s, 0, 1, bounds)
-                max(bounds.width().toFloat(), DigitalClockLayout.advance(ch) * 0.65f)
+                paint.getTextPath(s, 0, 1, 0f, 0f, p)
+                val b = RectF()
+                p.computeBounds(b, true)
+                GlyphGeometry(p, b)
             }
 
             val plan = DigitalClockLayout.make(
                 hour = hourText,
                 minute = minuteText,
-                width = ::measuredWidth,
+                width = { glyphOf(it).bounds.width() },
             )
 
-            val padX = width * 0.055f
-            val availW = max(1f, width - padX * 2f)
-            val availH = height * 0.68f
-            val scale = min(availW / max(1f, plan.inkWidth), availH / plan.designHeight)
-            val offsetX = (width - plan.inkWidth * scale) / 2f
-            val offsetY = (height - plan.designHeight * scale) / 2f
+            // Fit the 600 x 272 virtual canvas cleanly across the Light Phone III width.
+            val padX = width * 0.03f
+            val scale = min(
+                (width - padX * 2f) / plan.designWidth,
+                height / plan.designHeight,
+            )
+            val originX = (width - plan.designWidth * scale) / 2f
+            val originY = (height - plan.designHeight * scale) / 2f
+            val centreX = plan.designWidth / 2f
+            val centreY = plan.designHeight / 2f
 
-            // Colon orbs in secondary monochrome tone.
-            for (orbY in plan.orbYs) {
-                drawCircle(
-                    color = colors.contentSecondary,
-                    radius = plan.orbRadius * scale,
-                    center = Offset(offsetX + plan.orbX * scale, offsetY + orbY * scale),
-                )
+            val drawnPaths = HashMap<Int, AndroidPath>(plan.items.size)
+            val neighbours = ArrayList<Pair<Int, Int>>(2)
+            for (item in plan.items) {
+                if (!item.isGroupStart && plan.items.any { it.index == item.index - 1 }) {
+                    neighbours.add(item.index to (item.index - 1))
+                }
             }
 
-            // Draw digits left-to-right; overlapping second digits carry a crisp background halo
-            // stroke so they separate cleanly in pure monochrome.
-            val drawFontSize = fontSizeRef * scale
-            paint.typeface = numeralTypeface
-            paint.textSize = drawFontSize
-            paint.textAlign = Paint.Align.LEFT
-
-            strokePaint.typeface = numeralTypeface
-            strokePaint.textSize = drawFontSize
-            strokePaint.textAlign = Paint.Align.LEFT
+            paint.style = Paint.Style.FILL
             strokePaint.style = Paint.Style.STROKE
             strokePaint.strokeJoin = Paint.Join.ROUND
-            strokePaint.strokeWidth = max(2f, drawFontSize * 0.042f)
-            strokePaint.color = colors.background.toArgb()
+            strokePaint.strokeWidth = DigitalClockLayout.STROKE_WIDTH
 
             drawIntoCanvas { canvas ->
                 val native = canvas.nativeCanvas
-                // Draw secondary-tone digits behind primary digits so the white/foreground digit
-                // leads cleanly in front of its paired digit with a subtle monochrome join halo.
-                val ordered = plan.items.sortedBy { if (it.isAlternateTone) 0 else 1 }
-                for (item in ordered) {
-                    val s = item.digit.toString()
-                    paint.getTextBounds(s, 0, 1, bounds)
+                native.save()
+                native.translate(originX, originY)
+                native.scale(scale, scale)
 
-                    val left = offsetX + (item.x + item.offsetX) * scale
-                    val baselineY = offsetY +
-                        (plan.baseline + item.offsetY + DigitalClockLayout.overshoot(item.digit)) * scale
-                    val drawX = left - bounds.left
-                    val pivotX = left + bounds.width() / 2f
-                    val pivotY = baselineY + bounds.exactCenterY()
+                // 1. Draw digits left-to-right (each digit sits in front of the one to its left).
+                for (item in plan.items) {
+                    val glyph = glyphOf(item.digit)
+                    val gBounds = glyph.bounds
+                    val inkW = gBounds.width()
+                    val inkH = gBounds.height()
+                    val top = plan.baseline - (inkH - DigitalClockLayout.overshoot(item.digit))
+                    val placeX = plan.left + item.x + DigitalClockLayout.OFFSET_X + item.offsetX - gBounds.left
+                    val placeY = top + DigitalClockLayout.OFFSET_Y + item.offsetY - gBounds.top
 
-                    paint.color = if (item.isAlternateTone) {
-                        colors.contentSecondary.toArgb()
-                    } else {
-                        colors.content.toArgb()
+                    val matrix = Matrix()
+                    matrix.postTranslate(placeX, placeY)
+                    if (item.tiltDegrees != 0f) {
+                        val pivotX = plan.left + item.x + DigitalClockLayout.OFFSET_X + item.offsetX + inkW / 2f
+                        val pivotY = top + DigitalClockLayout.OFFSET_Y + item.offsetY + inkH / 2f
+                        matrix.postRotate(item.tiltDegrees, pivotX, pivotY)
                     }
+                    matrix.postScale(
+                        DigitalClockLayout.GLOBAL_SCALE,
+                        DigitalClockLayout.GLOBAL_SCALE,
+                        centreX,
+                        centreY,
+                    )
 
+                    val placedPath = AndroidPath(glyph.path)
+                    placedPath.transform(matrix)
+                    placedPath.fillType = AndroidPath.FillType.EVEN_ODD
+                    placedPath.computeBounds(pathBounds, true)
+
+                    val tone = if (item.isAlternateTone) alternateColor else primaryColor
+                    paint.color = tone.toArgb()
+                    strokePaint.color = tone.toArgb()
+                    native.drawPath(placedPath, paint)
+                    native.drawPath(placedPath, strokePaint)
+
+                    drawnPaths[item.index] = placedPath
+                }
+
+                // 2. Soft overlap join: partner's ink shows subtly through the front digit.
+                paint.style = Paint.Style.FILL
+                paint.color = joinColor.toArgb()
+                for ((frontIndex, partnerIndex) in neighbours) {
+                    val frontPath = drawnPaths[frontIndex] ?: continue
+                    val partnerPath = drawnPaths[partnerIndex] ?: continue
                     native.save()
-                    native.rotate(item.tiltDegrees, pivotX, pivotY)
-                    if (!item.isAlternateTone) {
-                        native.drawText(s, drawX, baselineY, strokePaint)
-                    }
-                    native.drawText(s, drawX, baselineY, paint)
+                    native.clipPath(frontPath)
+                    native.drawPath(partnerPath, paint)
                     native.restore()
                 }
+
+                // 3. Large staggered colon pearls drawn on top of the condensed seam.
+                for (orb in plan.orbs) {
+                    orbPaint.style = Paint.Style.FILL
+                    orbPaint.shader = RadialGradient(
+                        orb.x,
+                        orb.y,
+                        orb.radius,
+                        intArrayOf(
+                            pearlColor.copy(alpha = DigitalClockLayout.ORB_CORE_ALPHA).toArgb(),
+                            pearlColor.copy(alpha = DigitalClockLayout.ORB_MID_ALPHA).toArgb(),
+                            pearlColor.copy(alpha = DigitalClockLayout.ORB_RIM_ALPHA).toArgb(),
+                            pearlColor.copy(alpha = 0f).toArgb(),
+                        ),
+                        floatArrayOf(0f, 0.6f, DigitalClockLayout.ORB_INNER_STOP, 1f),
+                        Shader.TileMode.CLAMP,
+                    )
+                    native.drawCircle(orb.x, orb.y, orb.radius, orbPaint)
+                    orbPaint.shader = null
+                }
+
+                native.restore()
             }
         }
     }
