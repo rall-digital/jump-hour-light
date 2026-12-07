@@ -6,7 +6,7 @@ A calm, pure-monochrome timepiece and calendar date tool built for the **Light P
 - **Permissions:** none (`permissions = []`, `capabilities = []`)
 - **Network / Analytics / Ads:** none — 100% local, offline, and open source under the MIT License
 
-![jump hour Light Phone III — Minutes in Words (Dot & Dash), Calendar Date, and Full Digital](docs/images/preview-faces-v2.png)
+![jump hour Light Phone III — Minutes in Words (Dot & Dash), Calendar Date, and Full Digital](docs/images/preview-faces-v3.png)
 
 ## Faces & Controls
 
